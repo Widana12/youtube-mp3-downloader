@@ -19,9 +19,11 @@ Grab the standalone build from the Releases page: [YouTube-MP3-Downloader.exe (v
 
 ## Usage
 
-### GUI (build)
+### GUI (exe or source)
 
-The release exe is self-contained — just run `YouTube MP3 Downloader.exe`. Put `ffmpeg.exe` and `ffprobe.exe` in a `bin\` folder next to the script/exe (or have ffmpeg on PATH when running from source).
+The release exe is fully self-contained (Python, yt-dlp and ffmpeg/ffprobe are bundled inside) — just run `YouTube MP3 Downloader.exe`. No `bin\` folder or ffmpeg install is needed.
+
+Only when running from source: put `ffmpeg.exe` and `ffprobe.exe` in a `bin\` folder next to `ytmp3_gui.py` (or have ffmpeg on PATH).
 
 Run from source:
 
@@ -50,7 +52,7 @@ python ytmp3.py URL [URL ...] [-o OUTPUT_DIR] [-q {128,192,256,320}] [--no-thumb
 - Windows 10/11
 - Python 3.10+ (source / CLI) — the exe needs none
 - yt-dlp, Pillow (`requirements.txt`)
-- ffmpeg + ffprobe (https://www.gyan.dev/ffmpeg/builds/ — essentials build); the exe build expects them in `bin\`
+- ffmpeg + ffprobe (https://www.gyan.dev/ffmpeg/builds/ — essentials build) — only for running from source or building the exe; the release exe bundles them. The build expects them in `bin\`
 
 ## Project layout
 
