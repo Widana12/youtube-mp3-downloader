@@ -1,0 +1,62 @@
+# YouTube MP3 Downloader
+
+A personal YouTube → MP3 downloader for Windows: a Tkinter desktop app (modeled on DW Free YouTube To MP3 Converter) and a small CLI, powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg.
+
+## Features
+
+- Paste YouTube video, playlist, or channel links (button or Ctrl+V); new links are added to the top of the list
+- Per-item thumbnail, title, duration, size, progress, speed and ETA
+- Pause / resume / cancel, remove, and "Open" finished files
+- Duplicate-link and "video is part of a playlist" prompts
+- Auto-download after resolving, automatic retry on failure (up to 3 attempts)
+- Skip already-downloaded files, embed cover art and metadata, configurable file name (prefix, suffix, numbering, date, separator)
+- Options dialog: General / Output / File name / Network / Advanced (proxy, cookies from browser, connections, playlist limit)
+- Standalone `YouTube MP3 Downloader.exe` build via PyInstaller (bundles Python, yt-dlp and ffmpeg)
+
+## Usage
+
+### GUI (build)
+
+The release exe is self-contained — just run `YouTube MP3 Downloader.exe`. Put `ffmpeg.exe` and `ffprobe.exe` in a `bin\` folder next to the script/exe (or have ffmpeg on PATH when running from source).
+
+Run from source:
+
+```
+pip install -r requirements.txt
+python ytmp3_gui.py
+```
+
+Build the exe (onefile, windowed):
+
+```
+pip install pyinstaller
+pyinstaller --noconfirm --clean "YouTube MP3 Downloader.spec"
+```
+
+Output goes to `dist\YouTube MP3 Downloader.exe`. Settings (`settings.json`) and the default `downloads\` folder live next to the exe.
+
+### CLI
+
+```
+python ytmp3.py URL [URL ...] [-o OUTPUT_DIR] [-q {128,192,256,320}] [--no-thumbnail] [--playlist]
+```
+
+## Requirements
+
+- Windows 10/11
+- Python 3.10+ (source / CLI) — the exe needs none
+- yt-dlp, Pillow (`requirements.txt`)
+- ffmpeg + ffprobe (https://www.gyan.dev/ffmpeg/builds/ — essentials build); the exe build expects them in `bin\`
+
+## Project layout
+
+| File | Purpose |
+| --- | --- |
+| `ytmp3_gui.py` | Tkinter desktop application |
+| `ytmp3.py` | Command-line downloader |
+| `ytmp3.bat` | Dev launcher (runs the GUI from `.venv`) |
+| `YouTube MP3 Downloader.spec` | PyInstaller build spec |
+| `bin/` | Local ffmpeg/ffprobe (not committed) |
+| `downloads/` | Default output folder (not committed) |
+
+Downloading content from YouTube is subject to YouTube's Terms of Service; use this tool only for content you are allowed to download.
