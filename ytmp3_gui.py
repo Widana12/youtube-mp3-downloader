@@ -44,12 +44,27 @@ QUALITY_CHOICES = [
     ("MP3 - Small file (128 kbps)", "128"),
     ("MP3 - Audio book (64 kbps)", "64"),
 ]
+FORMAT_CHOICES = [
+    ("MP4 - Video + audio (best quality)", "mp4"),
+    ("MP3 - Best quality (320 kbps)", "320"),
+    ("MP3 - High quality (256 kbps)", "256"),
+    ("MP3 - Standard quality (192 kbps)", "192"),
+    ("MP3 - Small file (128 kbps)", "128"),
+    ("MP3 - Audio book (64 kbps)", "64"),
+]
+MP3_CHOICES = [(l, v) for l, v in FORMAT_CHOICES if v != "mp4"]
+FORMAT_LABELS = dict(FORMAT_CHOICES)
+FORMAT_KEY = {lab: val for lab, val in FORMAT_CHOICES}
+for _k, _v in (("youtube", "mp3"), ("social", "mp4")):
+    pass
 SEPARATORS = ["_", " - ", " ", "."]
 BROWSERS = ["None", "chrome", "edge", "firefox", "brave", "opera", "chromium"]
 
 DEFAULT_SETTINGS = {
     "output_dir": str(ROOT / "downloads"),
     "quality": "192",
+    "social_dir": str(ROOT / "downloads" / "Social"),
+    "social_format": "mp4",
     "connections": 3,
     "auto_download": True,
     "skip_existing": True,
@@ -66,6 +81,9 @@ DEFAULT_SETTINGS = {
 
 URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
 YT_HOST_RE = re.compile(r"^https?://([\w-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)/", re.I)
+SOCIAL_HOST_RE = re.compile(
+    r"^https?://([\w-]+\.)*(tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com|instagram\.com|"
+    r"instagr\.am|facebook\.com|fb\.watch|fb\.com|m\.facebook\.com)/", re.I)
 
 BG = "#f1f3f5"
 CARD = "#ffffff"
@@ -104,6 +122,10 @@ def load_settings():
         s["separator"] = "_"
     if s["cookies_browser"] not in BROWSERS:
         s["cookies_browser"] = "None"
+    if s["social_format"] not in FORMAT_KEY.values():
+        s["social_format"] = "mp4"
+    if not s.get("social_dir") or s["social_dir"] == DEFAULT_SETTINGS["social_dir"]:
+        s["social_dir"] = str(Path(s["output_dir"]).expanduser() / "Social")
     return s
 
 
@@ -115,17 +137,11 @@ def save_settings(s):
 
 
 def quality_label(q):
-    for label, val in QUALITY_CHOICES:
-        if val == q:
-            return label
-    return QUALITY_CHOICES[0][0]
+    return FORMAT_LABELS.get(q, FORMAT_CHOICES[0][0])
 
 
 def quality_from_label(label):
-    for lab, val in QUALITY_CHOICES:
-        if lab == label:
-            return val
-    return "192"
+    return FORMAT_KEY.get(label, "192")
 
 
 def truncate(s, n):
@@ -174,7 +190,15 @@ def short_error(exc):
     if "ffmpeg" in low:
         return "ffmpeg not found - check the bin folder"
     if "unsupported url" in low:
-        return "Not a valid YouTube link"
+        return "Not a valid link"
+    if ("login required" in low or "cookies" in low) and ("facebook" in low or "instagram" in low
+                                                        or "tiktok" in low or "rate-limit" in low
+                                                        or "session" in low):
+        return "This platform needs a cookies browser - pick one in Options > Advanced"
+    if "video is private" in low or "this video is unavailable" in low:
+        return "Video is private or unavailable"
+    if "age-restricted" in low or "age restricted" in low:
+        return "Age-restricted - pick a cookies browser in Options > Advanced"
     return msg[:150]
 
 
@@ -184,6 +208,32 @@ def extract_youtube_url(text):
         if YT_HOST_RE.match(url):
             return url
     return None
+
+
+def extract_social_url(text):
+    for m in URL_RE.finditer(text or ""):
+        url = m.group(0).rstrip(").,;]}>\"'")
+        if SOCIAL_HOST_RE.match(url):
+            return url
+    return None
+
+
+def social_platform(url):
+    host = re.sub(r"^https?://", "", url or "", flags=re.I).split("/")[0].lower()
+    if "tiktok" in host:
+        return "tiktok"
+    if "instagram" in host or "instagr.am" in host:
+        return "instagram"
+    if "facebook" in host or host.startswith("fb."):
+        return "facebook"
+    return None
+
+
+def url_has_social_media(url):
+    low = (url or "").lower()
+    if "instagram.com" in low or "instagr.am" in low:
+        return False
+    return True
 
 
 def youtube_video_id(url):
@@ -211,7 +261,8 @@ def thumbnail_candidates(info):
     for t in reversed(info.get("thumbnails") or []):
         add(t.get("url"))
     vid = info.get("id")
-    if vid:
+    url = str(info.get("webpage_url") or info.get("original_url") or "")
+    if vid and YT_HOST_RE.match(url):
         add(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
     return cands[:6]
 
@@ -236,12 +287,14 @@ def fetch_thumbnail_image(urls, proxy=None):
 
 
 class DownloadItem:
-    def __init__(self, uid, number, url):
+    def __init__(self, uid, number, url, fmt="mp3"):
         self.uid = uid
         self.number = number
         self.url = url
+        self.fmt = fmt
         self.title = url
         self.video_id = None
+        self.platform = None
         self.duration = None
         self.upload_date = None
         self.size = None
@@ -278,8 +331,10 @@ class OptionsDialog(tk.Toplevel):
         self.conn_var = tk.StringVar(value=str(s["connections"]))
         self.maxpl_var = tk.StringVar(value=str(s["max_playlist_items"]))
         self.quality_var = tk.StringVar(value=quality_label(s["quality"]))
+        self.social_format_var = tk.StringVar(value=quality_label(s["social_format"]))
         self.auto_var = tk.BooleanVar(value=bool(s["auto_download"]))
         self.outdir_var = tk.StringVar(value=str(s["output_dir"]))
+        self.social_dir_var = tk.StringVar(value=str(s["social_dir"]))
         self.skip_var = tk.BooleanVar(value=bool(s["skip_existing"]))
         self.cover_var = tk.BooleanVar(value=bool(s["embed_cover"]))
         self.prefix_var = tk.StringVar(value=s["prefix"])
@@ -350,9 +405,12 @@ class OptionsDialog(tk.Toplevel):
         tk.Label(f, text="Default format:", bg=CARD, font=("Segoe UI", 10)).grid(row=2, column=0, sticky="w", pady=6)
         ttk.Combobox(f, textvariable=self.quality_var, values=[l for l, _ in QUALITY_CHOICES],
                      state="readonly", width=30).grid(row=2, column=1, sticky="e", pady=6)
+        tk.Label(f, text="Default format (Social tab):", bg=CARD, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w", pady=6)
+        ttk.Combobox(f, textvariable=self.social_format_var, values=[l for l, _ in FORMAT_CHOICES],
+                     state="readonly", width=30).grid(row=3, column=1, sticky="e", pady=6)
         tk.Checkbutton(f, text="Start downloading automatically after pasting", variable=self.auto_var,
                        bg=CARD, activebackground=CARD, font=("Segoe UI", 10), anchor="w").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(12, 2))
+            row=4, column=0, columnspan=2, sticky="w", pady=(12, 2))
 
     def _build_output(self, nb):
         f = self._page(nb, "Output")
@@ -363,13 +421,19 @@ class OptionsDialog(tk.Toplevel):
         tk.Button(f, text="Browse...", command=self._browse, bg="#e5e7eb", fg=TEXT, activebackground="#d1d5db",
                   relief="flat", bd=0, font=("Segoe UI", 9), padx=12, pady=4, cursor="hand2").grid(
             row=2, column=0, sticky="w", pady=(0, 12))
+        tk.Label(f, text="Social tab output folder:", bg=CARD, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w", pady=6)
+        ttk.Entry(f, textvariable=self.social_dir_var).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        tk.Button(f, text="Browse...", command=self._browse_social, bg="#e5e7eb", fg=TEXT, activebackground="#d1d5db",
+                  relief="flat", bd=0, font=("Segoe UI", 9), padx=12, pady=4, cursor="hand2").grid(
+            row=5, column=0, sticky="w", pady=(0, 12))
         tk.Checkbutton(f, text="Skip downloading if the file already exists", variable=self.skip_var,
                        bg=CARD, activebackground=CARD, font=("Segoe UI", 10), anchor="w").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=3)
+            row=6, column=0, columnspan=2, sticky="w", pady=3)
         tk.Checkbutton(f, text="Embed cover art (thumbnail) in the MP3", variable=self.cover_var,
                        bg=CARD, activebackground=CARD, font=("Segoe UI", 10), anchor="w").grid(
-            row=4, column=0, columnspan=2, sticky="w", pady=3)
-        self._hint(f, "MP3 files are always created at the quality selected on the main window.", 5)
+            row=7, column=0, columnspan=2, sticky="w", pady=3)
+        self._hint(f, "MP3 files are created at the quality selected on the main window; the Social tab saves "
+                      "MP4 or MP3 depending on the format picked there.", 8)
 
     def _build_filename(self, nb):
         f = self._page(nb, "File name")
@@ -415,6 +479,12 @@ class OptionsDialog(tk.Toplevel):
         if d:
             self.outdir_var.set(str(Path(d)))
 
+    def _browse_social(self):
+        d = filedialog.askdirectory(parent=self, title="Choose social output folder",
+                                    initialdir=self.social_dir_var.get() or str(ROOT))
+        if d:
+            self.social_dir_var.set(str(Path(d)))
+
     def _update_preview(self, *_):
         parts = []
         if self.prefix_var.get().strip():
@@ -438,14 +508,18 @@ class OptionsDialog(tk.Toplevel):
             messagebox.showwarning("Options", "Please enter valid numbers.", parent=self)
             return
         outdir = Path(self.outdir_var.get().strip() or DEFAULT_SETTINGS["output_dir"]).expanduser()
+        social_dir = Path(self.social_dir_var.get().strip() or DEFAULT_SETTINGS["social_dir"]).expanduser()
         try:
             outdir.mkdir(parents=True, exist_ok=True)
+            social_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             messagebox.showwarning("Options", "Cannot create the output folder.", parent=self)
             return
         self.app.apply_settings({
             "output_dir": str(outdir),
             "quality": quality_from_label(self.quality_var.get()),
+            "social_dir": str(social_dir),
+            "social_format": quality_from_label(self.social_format_var.get()),
             "connections": conn,
             "max_playlist_items": maxpl,
             "auto_download": bool(self.auto_var.get()),
@@ -471,8 +545,10 @@ class App(tk.Tk):
         self.configure(bg=BG)
         self.settings = load_settings()
         self.ffmpeg = find_ffmpeg()
-        self.items = []
-        self.rows = {}
+        self.youtube_items = []
+        self.social_items = []
+        self.youtube_rows = {}
+        self.social_rows = {}
         self._uid = 0
         self._item_number = 0
         self._pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="ytmp3")
@@ -482,6 +558,7 @@ class App(tk.Tk):
         self._flash_text = ""
         self._flash_until = 0.0
         self._top_widget = None
+        self._top_widgets = {"youtube": None, "social": None}
         self._init_style()
         self._build_menu()
         self._build_ui()
@@ -545,54 +622,114 @@ class App(tk.Tk):
         outer = tk.Frame(self, bg=BG)
         outer.pack(fill="both", expand=True)
 
-        toolbar = tk.Frame(outer, bg=BG)
+        self.notebook = ttk.Notebook(outer)
+        self.notebook.pack(fill="both", expand=True, padx=0, pady=(8, 0))
+
+        self.youtube_tab = self._build_tab(self.notebook, "youtube", "YouTube MP3",
+                                          "Paste a YouTube link to get started\n(Ctrl+V or the Paste button)")
+        self.social_tab = self._build_tab(self.notebook, "social", "TikTok / Instagram / Facebook",
+                                          "Paste a TikTok, Instagram or Facebook link to get started\n"
+                                          "(Ctrl+V or the Paste button)")
+        self.notebook.add(self.youtube_tab, text="  YouTube MP3  ")
+        self.notebook.add(self.social_tab, text="  TikTok / Instagram / Facebook  ")
+
+        self.paste_btn = self.youtube_paste_btn
+        self.quality_var = self.youtube_quality_var
+        self.quality_box = self.youtube_quality_box
+        self.download_btn = self.youtube_download_btn
+        self.canvas = self.youtube_canvas
+        self.vsb = self.youtube_vsb
+        self.list_frame = self.youtube_list_frame
+        self._list_win = self.youtube_list_win
+        self.empty_label = self.youtube_empty_label
+        self.status_left = self.youtube_status_left
+        self.status_right = self.youtube_status_right
+
+    def _build_tab(self, notebook, key, format_label, empty_text):
+        tab = tk.Frame(notebook, bg=BG)
+
+        toolbar = tk.Frame(tab, bg=BG)
         toolbar.pack(fill="x", padx=10, pady=(10, 8))
 
-        self.paste_btn = tk.Button(
+        paste_btn = tk.Button(
             toolbar, text="+  Paste", command=self.paste_from_clipboard, bg=GREEN, fg="white",
             activebackground=GREEN_DARK, activeforeground="white", relief="flat", bd=0,
             font=("Segoe UI", 11, "bold"), padx=18, pady=7, cursor="hand2")
-        self.paste_btn.pack(side="left")
+        paste_btn.pack(side="left")
 
-        self.quality_var = tk.StringVar(value=quality_label(self.settings["quality"]))
-        self.quality_box = ttk.Combobox(toolbar, textvariable=self.quality_var,
-                                        values=[l for l, _ in QUALITY_CHOICES], state="readonly",
-                                        font=("Segoe UI", 10), width=32)
-        self.quality_box.pack(side="left", padx=12)
-        self.quality_box.bind("<<ComboboxSelected>>", self._on_quality_change)
+        choices = QUALITY_CHOICES if key == "youtube" else FORMAT_CHOICES
+        if key == "youtube":
+            fmt_var = tk.StringVar(value=quality_label(self.settings["quality"]))
+            fmt_box = ttk.Combobox(toolbar, textvariable=fmt_var, values=[l for l, _ in MP3_CHOICES],
+                                   state="readonly", font=("Segoe UI", 10), width=32)
+        else:
+            fmt_var = tk.StringVar(value=quality_label(self.settings["social_format"]))
+            fmt_box = ttk.Combobox(toolbar, textvariable=fmt_var, values=[l for l, _ in FORMAT_CHOICES],
+                                   state="readonly", font=("Segoe UI", 10), width=36)
+        fmt_box.pack(side="left", padx=12, expand=False)
+        fmt_box.bind("<<ComboboxSelected>>", lambda e, k=key: self._on_format_change(k))
+        tk.Label(toolbar, text=format_label, bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 12))
 
-        self.download_btn = tk.Button(
+        download_btn = tk.Button(
             toolbar, text="↓  Download", command=self.start_all_pending, bg=BLUE, fg="white",
             activebackground=BLUE_DARK, activeforeground="white", relief="flat", bd=0,
             font=("Segoe UI", 11, "bold"), padx=22, pady=7, cursor="hand2")
-        self.download_btn.pack(side="right")
+        download_btn.pack(side="right")
 
-        card = tk.Frame(outer, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        card = tk.Frame(tab, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         card.pack(fill="both", expand=True, padx=10, pady=(0, 8))
-        self.canvas = tk.Canvas(card, bg=CARD, highlightthickness=0)
-        self.vsb = ttk.Scrollbar(card, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=self.vsb.set)
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self._vsb_visible = False
-        self.list_frame = tk.Frame(self.canvas, bg=CARD)
-        self._list_win = self.canvas.create_window((0, 0), window=self.list_frame, anchor="nw")
-        self.list_frame.bind("<Configure>", self._on_list_configure)
-        self.canvas.bind("<Configure>", self._on_canvas_configure)
-        self.bind_all("<MouseWheel>", self._on_mousewheel)
+        canvas = tk.Canvas(card, bg=CARD, highlightthickness=0)
+        vsb = ttk.Scrollbar(card, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        list_frame = tk.Frame(canvas, bg=CARD)
+        list_win = canvas.create_window((0, 0), window=list_frame, anchor="nw")
+        list_frame.bind("<Configure>", lambda e, k=key: self._on_list_configure(k, e))
+        canvas.bind("<Configure>", lambda e, k=key: self._on_canvas_configure(k, e))
 
-        self.empty_label = tk.Label(
-            self.list_frame, text="Paste a YouTube link to get started\n(Ctrl+V or the Paste button)",
-            bg=CARD, fg=MUTED, font=("Segoe UI", 11), pady=70)
-        self.empty_label.pack(fill="x")
+        empty_label = tk.Label(list_frame, text=empty_text, bg=CARD, fg=MUTED,
+                               font=("Segoe UI", 11), pady=70)
+        empty_label.pack(fill="x")
 
-        statusbar = tk.Frame(outer, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        statusbar = tk.Frame(tab, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         statusbar.pack(fill="x", padx=10, pady=(0, 8))
-        self.status_left = tk.Label(statusbar, text="No items", bg=CARD, fg=MUTED,
-                                    font=("Segoe UI", 9), anchor="w", padx=8, pady=4)
-        self.status_left.pack(side="left")
-        self.status_right = tk.Label(statusbar, text="", bg=CARD, fg=MUTED,
-                                     font=("Segoe UI", 9), anchor="e", padx=8, pady=4)
-        self.status_right.pack(side="right")
+        status_left = tk.Label(statusbar, text="No items", bg=CARD, fg=MUTED,
+                               font=("Segoe UI", 9), anchor="w", padx=8, pady=4)
+        status_left.pack(side="left")
+        status_right = tk.Label(statusbar, text="", bg=CARD, fg=MUTED,
+                                font=("Segoe UI", 9), anchor="e", padx=8, pady=4)
+        status_right.pack(side="right")
+
+        setattr(self, f"{key}_tab", tab)
+        setattr(self, f"{key}_paste_btn", paste_btn)
+        setattr(self, f"{key}_quality_var", fmt_var)
+        setattr(self, f"{key}_quality_box", fmt_box)
+        setattr(self, f"{key}_download_btn", download_btn)
+        setattr(self, f"{key}_canvas", canvas)
+        setattr(self, f"{key}_vsb", vsb)
+        setattr(self, f"{key}_list_frame", list_frame)
+        setattr(self, f"{key}_list_win", list_win)
+        setattr(self, f"{key}_empty_label", empty_label)
+        setattr(self, f"{key}_status_left", status_left)
+        setattr(self, f"{key}_status_right", status_right)
+        self._vsb_visible = getattr(self, "_vsb_visible", {"youtube": False, "social": False})
+        self._vsb_visible[key] = False
+        self.fmt_vars = getattr(self, "fmt_vars", {})
+        self.fmt_vars[key] = fmt_var
+        return tab
+
+    def current_tab(self):
+        try:
+            return "social" if self.notebook.index(self.notebook.select()) == 1 else "youtube"
+        except Exception:
+            return "youtube"
+
+    def _tab_widgets(self, key):
+        return {
+            "canvas": getattr(self, f"{key}_canvas"),
+            "vsb": getattr(self, f"{key}_vsb"),
+            "list_frame": getattr(self, f"{key}_list_frame"),
+        }
 
     # ---------- helpers ----------
 
@@ -604,44 +741,80 @@ class App(tk.Tk):
         self._ui_queue.put(fn)
 
     def _on_mousewheel(self, event):
-        self.canvas.yview_scroll(int(-event.delta / 120), "units")
+        key = self.current_tab()
+        canvas = self._tab_widgets(key)["canvas"]
+        canvas.yview_scroll(int(-event.delta / 120), "units")
 
-    def _on_list_configure(self, _event=None):
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self._update_scrollbar()
+    def _on_list_configure(self, key, _event=None):
+        w = self._tab_widgets(key)
+        w["canvas"].configure(scrollregion=w["canvas"].bbox("all"))
+        self._update_scrollbar(key)
 
-    def _on_canvas_configure(self, event):
-        self.canvas.itemconfigure(self._list_win, width=event.width)
-        self._update_scrollbar()
+    def _on_canvas_configure(self, key, event):
+        w = self._tab_widgets(key)
+        w["canvas"].itemconfigure(getattr(self, f"{key}_list_win"), width=event.width)
+        self._update_scrollbar(key)
 
-    def _update_scrollbar(self):
-        need = self.list_frame.winfo_reqheight() > self.canvas.winfo_height() + 2
-        if need and not self._vsb_visible:
-            self.vsb.pack(side="right", fill="y")
-            self._vsb_visible = True
-        elif not need and self._vsb_visible:
-            self.vsb.pack_forget()
-            self._vsb_visible = False
-            self.canvas.yview_moveto(0)
+    def _update_scrollbar(self, key="youtube"):
+        w = self._tab_widgets(key)
+        need = w["list_frame"].winfo_reqheight() > w["canvas"].winfo_height() + 2
+        if need and not self._vsb_visible[key]:
+            w["vsb"].pack(side="right", fill="y")
+            self._vsb_visible[key] = True
+        elif not need and self._vsb_visible[key]:
+            w["vsb"].pack_forget()
+            self._vsb_visible[key] = False
+            w["canvas"].yview_moveto(0)
 
-    def _update_empty_state(self):
-        if self.items:
-            self.empty_label.pack_forget()
-        else:
-            self.empty_label.pack(fill="x")
+    def _update_empty_state(self, key=None):
+        for k in ("youtube", "social"):
+            if key is not None and k != key:
+                continue
+            if getattr(self, f"{k}_items"):
+                getattr(self, f"{k}_empty_label").pack_forget()
+            else:
+                getattr(self, f"{k}_empty_label").pack(fill="x")
 
-    def _refresh_top_widget(self):
-        self._top_widget = None
-        for w in self.list_frame.pack_slaves():
-            if w is not self.empty_label:
-                self._top_widget = w
-                break
+    def _refresh_top_widget(self, key=None):
+        for k in ("youtube", "social"):
+            if key is not None and k != key:
+                continue
+            top = None
+            for w in getattr(self, f"{k}_list_frame").pack_slaves():
+                if w is not getattr(self, f"{k}_empty_label"):
+                    top = w
+                    break
+            self._top_widgets[k] = top
+            if k == "youtube":
+                self._top_widget = top
 
     # ---------- adding / resolving ----------
 
-    def add_url(self, url, interactive=True):
+    # ---- per-tab item collections --------------------------------------
+
+    @property
+    def items(self):
+        return getattr(self, f"{self.current_tab()}_items")
+
+    @property
+    def rows(self):
+        return getattr(self, f"{self.current_tab()}_rows")
+
+    def _items_for(self, key):
+        return getattr(self, f"{key}_items")
+
+    def _rows_for(self, key):
+        return getattr(self, f"{key}_rows")
+
+    def _item_key(self, item):
+        return getattr(item, "tab", None) or ("social" if item.fmt in ("mp4", "mp3") and item.url and SOCIAL_HOST_RE.match(item.url) else "youtube")
+
+    # ---- adding / resolving --------------------------------------------
+
+    def add_url(self, url, interactive=True, key=None):
+        key = key or self.current_tab()
         url = url.strip()
-        dup = self._find_duplicate(url)
+        dup = self._find_duplicate(url, key)
         if dup is not None:
             if not interactive:
                 return dup
@@ -651,19 +824,20 @@ class App(tk.Tk):
                 return dup
             return None
         whole_playlist = False
-        if interactive and url_has_playlist_param(url):
+        if interactive and key == "youtube" and url_has_playlist_param(url):
             whole_playlist = messagebox.askyesno(
                 "Information",
                 "This video may be part of a playlist. Would you like to try to download the whole playlist?",
                 parent=self, default=messagebox.YES)
-        item = self._add_item(url)
+        item = self._add_item(url, key=key)
         item.whole_playlist = whole_playlist
         self._pool.submit(self._resolve, item)
         return item
 
-    def _find_duplicate(self, url):
-        vid = youtube_video_id(url)
-        for it in self.items:
+    def _find_duplicate(self, url, key=None):
+        key = key or self.current_tab()
+        vid = youtube_video_id(url) if key == "youtube" else None
+        for it in self._items_for(key):
             if it.stage in ("error", "cancelled"):
                 continue
             if it.url == url or (vid and it.video_id == vid):
@@ -690,13 +864,19 @@ class App(tk.Tk):
         item.stage = "resolving"
         self._flash("Downloading again...")
 
-    def _add_item(self, url, entry=None, after=None):
+    def _add_item(self, url, entry=None, after=None, key=None):
+        key = key or self.current_tab()
+        if key == "social":
+            fmt = self.settings.get("social_format", "mp4")
+        else:
+            fmt = "mp3"
         self._uid += 1
         self._item_number += 1
-        item = DownloadItem(self._uid, self._item_number, url)
-        self.items.append(item)
-        self._build_row(item, after=after)
-        self._update_empty_state()
+        item = DownloadItem(self._uid, self._item_number, url, fmt=fmt)
+        item.tab = key
+        self._items_for(key).append(item)
+        self._build_row(item, after=after, key=key)
+        self._update_empty_state(key)
         if entry is not None:
             self._apply_entry(item, entry, flat=True)
             item.stage = "ready"
@@ -711,19 +891,22 @@ class App(tk.Tk):
         if info.get("duration"):
             item.duration = info.get("duration")
         if info.get("upload_date"):
-            item.upload_date = info.get("upload_date")
+            item.upload_date = info["upload_date"]
         thumbs = thumbnail_candidates(info)
         if thumbs:
             item.thumb_urls = thumbs
         if flat and info.get("url"):
             item.url = info["url"]
+        if item.tab == "social":
+            item.platform = social_platform(item.url)
 
     def _resolve(self, item):
         try:
             opts = {
                 "quiet": True, "no_warnings": True, "skip_download": True,
-                "extract_flat": "in_playlist", "noplaylist": not item.whole_playlist,
-                "format": "bestaudio/best", "socket_timeout": 20,
+                "extract_flat": "in_playlist" if item.tab == "youtube" else False,
+                "noplaylist": not item.whole_playlist,
+                "format": self._format_selector(item), "socket_timeout": 20,
             }
             proxy = self.settings["proxy"].strip()
             if proxy:
@@ -736,7 +919,7 @@ class App(tk.Tk):
             if not info:
                 raise RuntimeError("Could not fetch video info")
 
-            if info.get("_type") == "playlist" or info.get("entries") is not None:
+            if item.tab == "youtube" and (info.get("_type") == "playlist" or info.get("entries") is not None):
                 entries = []
                 for e in info.get("entries") or []:
                     if not e or not e.get("id"):
@@ -756,18 +939,30 @@ class App(tk.Tk):
                 rd = (info.get("requested_downloads") or [{}])[0]
                 size = (rd.get("filesize") or rd.get("filesize_approx")
                         or info.get("filesize_approx") or info.get("filesize"))
+                if item.tab == "social":
+                    self._platform_hint(item, info)
                 self._post(lambda: self._finish_single(item, info, size))
         except Exception as e:
             msg = short_error(e)
             self._post(lambda: self._fail_resolve(item, msg))
 
+    def _platform_hint(self, item, info):
+        plat = social_platform(item.url) or social_platform(str(info.get("webpage_url") or ""))
+        if plat:
+            item.platform = plat
+
+    def _format_selector(self, item):
+        if item.tab == "social" and item.fmt == "mp4":
+            return "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+        return "bestaudio/best"
+
     def _fail_resolve(self, item, msg):
-        if item.uid not in self.rows:
+        if item.uid not in self._rows_for(item.tab):
             return
         self._handle_failure(item, msg, from_resolve=True)
 
     def _handle_failure(self, item, msg, from_resolve=False):
-        if item.uid not in self.rows or item.cancel_requested:
+        if item.uid not in self._rows_for(item.tab) or item.cancel_requested:
             return
         if item.retries < RETRY_LIMIT:
             item.retries += 1
@@ -779,7 +974,7 @@ class App(tk.Tk):
             item.error = msg
 
     def _auto_retry(self, item, from_resolve):
-        if item.uid not in self.rows or item.stage != "retrying" or item.cancel_requested:
+        if item.uid not in self._rows_for(item.tab) or item.stage != "retrying" or item.cancel_requested:
             return
         item.error = ""
         if from_resolve:
@@ -793,10 +988,10 @@ class App(tk.Tk):
         if not item.video_id:
             return False
         return any(other is not item and other.video_id == item.video_id
-                   and other.stage not in ("error", "cancelled") for other in self.items)
+                   and other.stage not in ("error", "cancelled") for other in self._items_for(item.tab))
 
     def _finish_single(self, item, info, size):
-        if item.uid not in self.rows:
+        if item.uid not in self._rows_for(item.tab):
             return
         self._apply_entry(item, info)
         if self._is_duplicate(item):
@@ -810,9 +1005,9 @@ class App(tk.Tk):
         self._after_resolved(item)
 
     def _apply_playlist(self, item, entries, truncated):
-        if item.uid not in self.rows:
+        if item.uid not in self._rows_for("youtube"):
             return
-        seen = {it.video_id for it in self.items
+        seen = {it.video_id for it in self._items_for("youtube")
                 if it is not item and it.video_id and it.stage not in ("error", "cancelled")}
         added = 0
         prev_sep = None
@@ -828,14 +1023,14 @@ class App(tk.Tk):
                 self._after_resolved(item)
                 seen.add(vid)
                 added += 1
-                prev_sep = self.rows[item.uid]["sep"]
+                prev_sep = self._rows_for("youtube")[item.uid]["sep"]
             else:
                 if vid in seen:
                     continue
                 seen.add(vid)
                 url = e.get("url") or f"https://www.youtube.com/watch?v={vid}"
-                new_item = self._add_item(url, entry=e, after=prev_sep)
-                prev_sep = self.rows[new_item.uid]["sep"]
+                new_item = self._add_item(url, entry=e, after=prev_sep, key="youtube")
+                prev_sep = self._rows_for("youtube")[new_item.uid]["sep"]
                 added += 1
         if added:
             self._flash(f"Added {added} item(s) from playlist" + (" (truncated)" if truncated else ""))
@@ -887,7 +1082,7 @@ class App(tk.Tk):
             item.in_flight = False
             if item.restart_pending:
                 item.restart_pending = False
-                if item.uid in self.rows:
+                if item.uid in self._rows_for(item.tab):
                     item.cancel_requested = False
                     item.percent = 0.0
                     item.speed = 0.0
@@ -905,7 +1100,7 @@ class App(tk.Tk):
             item.stage = "error"
             item.error = "ffmpeg not found"
             return
-        outdir = Path(self.settings["output_dir"]).expanduser()
+        outdir = self._outdir(item)
         try:
             outdir.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -927,7 +1122,12 @@ class App(tk.Tk):
             item.percent = 100.0
             item.retries = 0
             item.stage = "done"
-            if item.tempfile:
+            if item.tab == "social":
+                for cand in self._final_candidates(item, item.tempfile):
+                    if cand.is_file():
+                        item.filepath = str(cand)
+                        break
+            elif item.tempfile:
                 final = Path(item.tempfile).with_suffix(".mp3")
                 if final.is_file():
                     item.filepath = str(final)
@@ -945,6 +1145,32 @@ class App(tk.Tk):
             else:
                 msg = short_error(e)
                 self._post(lambda: self._handle_failure(item, msg))
+
+    def _outdir(self, item):
+        if item.tab == "social":
+            d = (self.settings.get("social_dir") or "").strip()
+            if d:
+                return Path(d).expanduser()
+            return Path(self.settings["output_dir"]).expanduser() / "Social"
+        return Path(self.settings["output_dir"]).expanduser()
+
+    def _final_candidates(self, item, tempfile=None):
+        outdir = self._outdir(item)
+        ext = ".mp4" if item.fmt == "mp4" else ".mp3"
+        cands = []
+        if tempfile:
+            t = Path(tempfile)
+            cands.append(t.with_suffix(ext))
+            cands.append(t)
+        ep = self._expected_path(item)
+        if ep:
+            cands.append(ep)
+        cands.append(outdir / f"{sanitize_filename(item.video_id or 'video')}{ext}")
+        seen = []
+        for c in cands:
+            if c not in seen:
+                seen.append(c)
+        return seen
 
     def _cleanup_partial(self, item):
         if not item.tempfile:
@@ -983,19 +1209,27 @@ class App(tk.Tk):
             tpl = tpl.replace("%(upload_date>%Y-%m-%d)s", f"{d[:4]}-{d[4:6]}-{d[6:8]}")
         stem = tpl.replace("%(title)s", item.title).replace("%(id)s", item.video_id).replace("%%", "%")
         stem = sanitize_filename(stem)
-        return Path(self.settings["output_dir"]).expanduser() / f"{stem}.mp3"
+        ext = ".mp4" if item.tab == "social" and item.fmt == "mp4" else ".mp3"
+        return self._outdir(item) / f"{stem}{ext}"
 
     def _ydl_opts(self, item):
         s = self.settings
-        outdir = Path(s["output_dir"]).expanduser()
-        pps = [
-            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": s["quality"]},
-            {"key": "FFmpegMetadata", "add_metadata": True},
-        ]
-        if s["embed_cover"]:
-            pps.append({"key": "EmbedThumbnail"})
+        outdir = self._outdir(item)
+        video_mode = item.tab == "social" and item.fmt == "mp4"
+        if video_mode:
+            pps = [{"key": "FFmpegMetadata", "add_metadata": True}]
+            if s["embed_cover"]:
+                pps.append({"key": "EmbedThumbnail"})
+        else:
+            q = s["quality"] if item.tab == "youtube" else (item.fmt if item.fmt in ("64", "128", "192", "256", "320") else s["quality"])
+            pps = [
+                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": q},
+                {"key": "FFmpegMetadata", "add_metadata": True},
+            ]
+            if s["embed_cover"]:
+                pps.append({"key": "EmbedThumbnail"})
         opts = {
-            "format": "bestaudio/best",
+            "format": self._format_selector(item),
             "outtmpl": {"default": str(outdir / (self._stem_template(item) + ".%(ext)s"))},
             "postprocessors": pps,
             "ffmpeg_location": self.ffmpeg,
@@ -1006,8 +1240,10 @@ class App(tk.Tk):
             "socket_timeout": 20,
             "retries": 3,
         }
-        if s["embed_cover"]:
+        if s["embed_cover"] and not video_mode:
             opts["writethumbnail"] = True
+        if video_mode:
+            opts["merge_output_format"] = "mp4"
         proxy = s["proxy"].strip()
         if proxy:
             opts["proxy"] = proxy
@@ -1050,8 +1286,11 @@ class App(tk.Tk):
 
     # ---------- row widgets ----------
 
-    def _build_row(self, item, after=None):
-        parent = self.list_frame
+    def _build_row(self, item, after=None, key=None):
+        key = key or getattr(item, "tab", "youtube")
+        parent = getattr(self, f"{key}_list_frame")
+        empty_label = getattr(self, f"{key}_empty_label")
+        top_widget = self._top_widgets.get(key)
         row = tk.Frame(parent, bg=CARD)
         row.grid_columnconfigure(1, weight=1)
 
@@ -1088,13 +1327,13 @@ class App(tk.Tk):
 
         anchor = None
         if after is not None:
-            slaves = self.list_frame.pack_slaves()
+            slaves = parent.pack_slaves()
             if after in slaves:
                 idx = slaves.index(after)
                 if idx + 1 < len(slaves):
                     anchor = slaves[idx + 1]
-        elif self._top_widget is not None and self._top_widget.winfo_exists():
-            anchor = self._top_widget
+        elif top_widget is not None and top_widget.winfo_exists():
+            anchor = top_widget
         if anchor is not None:
             row.pack(fill="x", padx=6, before=anchor)
             sep.pack(fill="x", padx=6, before=anchor)
@@ -1102,9 +1341,11 @@ class App(tk.Tk):
             row.pack(fill="x", padx=6)
             sep.pack(fill="x", padx=6)
         if after is None:
-            self._top_widget = row
+            self._top_widgets[key] = row
+            if key == "youtube":
+                self._top_widget = row
 
-        self.rows[item.uid] = {
+        getattr(self, f"{key}_rows")[item.uid] = {
             "row": row, "sep": sep, "thumb_frame": thumb_frame, "thumb_label": thumb_label,
             "thumb_photo": None, "title": title_lbl, "sub": sub_lbl, "pct": pct_lbl,
             "bar": pbar, "pause": pause_btn, "remove": remove_btn,
@@ -1136,30 +1377,34 @@ class App(tk.Tk):
             self._flash("File not found (moved or deleted?)")
 
     def remove_item(self, item):
+        key = getattr(item, "tab", "youtube")
         item.cancel_requested = True
         item.restart_pending = False
         item.pause_event.clear()
-        w = self.rows.pop(item.uid, None)
+        w = getattr(self, f"{key}_rows").pop(item.uid, None)
         if w:
             w["row"].destroy()
             w["sep"].destroy()
-        if item in self.items:
-            self.items.remove(item)
-        self._refresh_top_widget()
-        self._update_empty_state()
+        items = getattr(self, f"{key}_items")
+        if item in items:
+            items.remove(item)
+        self._refresh_top_widget(key)
+        self._update_empty_state(key)
 
     def remove_all(self):
-        for it in list(self.items):
+        key = self.current_tab()
+        items = getattr(self, f"{key}_items")
+        for it in list(items):
             it.cancel_requested = True
             it.restart_pending = False
             it.pause_event.clear()
-            w = self.rows.pop(it.uid, None)
+            w = getattr(self, f"{key}_rows").pop(it.uid, None)
             if w:
                 w["row"].destroy()
                 w["sep"].destroy()
-        self.items.clear()
-        self._refresh_top_widget()
-        self._update_empty_state()
+        items.clear()
+        self._refresh_top_widget(key)
+        self._update_empty_state(key)
 
     # ---------- menus / dialogs ----------
 
@@ -1168,11 +1413,20 @@ class App(tk.Tk):
             text = self.clipboard_get()
         except tk.TclError:
             text = ""
-        url = extract_youtube_url(text)
+        key = self.current_tab()
+        url = extract_youtube_url(text) if key == "youtube" else extract_social_url(text)
         if not url:
-            self._flash("No YouTube link found in clipboard")
-            return
-        self.add_url(url)
+            url = extract_youtube_url(text) or extract_social_url(text)
+            if url:
+                key = "social" if SOCIAL_HOST_RE.match(url) else "youtube"
+                try:
+                    self.notebook.select(1 if key == "social" else 0)
+                except Exception:
+                    pass
+            else:
+                self._flash("No YouTube, TikTok, Instagram or Facebook link found in clipboard")
+                return
+        self.add_url(url, key=key)
 
     def open_list(self):
         path = filedialog.askopenfilename(
@@ -1185,12 +1439,13 @@ class App(tk.Tk):
             self._flash("Could not read the file")
             return
         count = 0
+        key = self.current_tab()
         for line in lines:
-            url = extract_youtube_url(line)
+            url = extract_youtube_url(line) or extract_social_url(line)
             if url:
-                self.add_url(url, interactive=False)
+                self.add_url(url, interactive=False, key=key)
                 count += 1
-        self._flash(f"Added {count} link(s) from list" if count else "No YouTube links found in file")
+        self._flash(f"Added {count} link(s) from list" if count else "No supported links found in file")
 
     def save_list(self):
         if not self.items:
@@ -1208,7 +1463,11 @@ class App(tk.Tk):
             self._flash("Could not save the file")
 
     def open_output_folder(self):
-        d = Path(self.settings["output_dir"]).expanduser()
+        key = self.current_tab()
+        if key == "social":
+            d = Path(self.settings.get("social_dir") or DEFAULT_SETTINGS["social_dir"]).expanduser()
+        else:
+            d = Path(self.settings["output_dir"]).expanduser()
         try:
             d.mkdir(parents=True, exist_ok=True)
             os.startfile(str(d))
@@ -1221,9 +1480,12 @@ class App(tk.Tk):
     def show_about(self):
         messagebox.showinfo(
             APP_TITLE,
-            "A local YouTube to MP3 downloader built with yt-dlp and ffmpeg.\n\n"
-            "Paste a video, playlist or channel link, pick the MP3 quality, and the "
+            "A local YouTube to MP3 and TikTok / Instagram / Facebook to MP4 or MP3 downloader "
+            "built with yt-dlp and ffmpeg.\n\n"
+            "YouTube tab: paste a video, playlist or channel link, pick the MP3 quality, and the "
             "files are saved to the output folder.\n\n"
+            "Social tab: paste a TikTok, Instagram or Facebook link, pick MP4 video or MP3 audio, "
+            "and files are saved to the Social output folder.\n\n"
             "Only download content you have the right to save.",
             parent=self)
 
@@ -1231,17 +1493,27 @@ class App(tk.Tk):
         old_conn = int(self.settings["connections"])
         self.settings.update(new)
         save_settings(self.settings)
-        self.quality_var.set(quality_label(self.settings["quality"]))
+        self.youtube_quality_var.set(quality_label(self.settings["quality"]))
+        self.social_quality_var.set(quality_label(self.settings["social_format"]))
         if int(self.settings["connections"]) != old_conn:
             self._sem = threading.Semaphore(max(1, int(self.settings["connections"])))
         self._flash("Settings saved")
 
     def _on_quality_change(self, _event=None):
-        self.settings["quality"] = quality_from_label(self.quality_var.get())
+        self.settings["quality"] = quality_from_label(self.youtube_quality_var.get())
+        save_settings(self.settings)
+
+    def _on_format_change(self, key):
+        label = getattr(self, f"{key}_quality_var").get()
+        val = quality_from_label(label)
+        if key == "social":
+            self.settings["social_format"] = val
+        else:
+            self.settings["quality"] = val
         save_settings(self.settings)
 
     def _on_close(self):
-        for it in self.items:
+        for it in list(self.youtube_items) + list(self.social_items):
             it.cancel_requested = True
             it.pause_event.clear()
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -1250,35 +1522,42 @@ class App(tk.Tk):
     # ---------- periodic UI sync ----------
 
     def _sub_text(self, item):
+        key = getattr(item, "tab", "youtube")
         q = self.settings["quality"]
+        if key == "social" and item.fmt == "mp4":
+            fmt_bit = "MP4"
+            audio_only = False
+        else:
+            fmt_bit = f"{item.fmt if key == 'social' else q} kbps"
+            audio_only = True
         stage = item.stage
         if stage == "resolving":
             return "Fetching video info…", MUTED
         if stage == "ready":
             dur = fmt_duration(item.duration)
             size = item.size
-            if not size and item.duration:
+            if not size and item.duration and audio_only:
                 try:
                     size = int(item.duration * int(q) * 1000 / 8)
                 except ValueError:
                     size = None
-            parts = [p for p in (dur, f"{q} kbps", f"~{fmt_size(size)} audio" if size else "") if p]
+            parts = [p for p in (dur, fmt_bit, f"~{fmt_size(size)} audio" if size and audio_only else (f"~{fmt_size(size)}" if size else "")) if p]
             return "  ·  ".join(parts), MUTED
         if stage == "queued":
             return "Queued", MUTED
         if stage == "downloading":
-            parts = [f"{q} kbps"]
+            parts = [fmt_bit]
             if item.speed:
                 parts.append(fmt_speed(item.speed))
             if item.eta is not None:
                 parts.append(f"ETA {fmt_eta(item.eta)}")
             return "  ·  ".join(parts), MUTED
         if stage == "paused":
-            return f"Paused  ·  {q} kbps", "#b45309"
+            return f"Paused  ·  {fmt_bit}", "#b45309"
         if stage == "retrying":
             return truncate(f"Failed ({item.error}) - retrying {item.retries}/{RETRY_LIMIT}…", 56), "#b45309"
         if stage == "processing":
-            return "Converting to MP3…", MUTED
+            return ("Merging to MP4…" if not audio_only else "Converting to MP3…"), MUTED
         if stage == "done":
             if item.skipped:
                 parts = ("Already downloaded (skipped)", fmt_duration(item.duration))
@@ -1292,7 +1571,7 @@ class App(tk.Tk):
         return "", MUTED
 
     def _sync_item(self, item):
-        w = self.rows.get(item.uid)
+        w = self._rows_for(item.tab).get(item.uid)
         if not w:
             return
         if item.thumb_pil is not None and w["thumb_photo"] is None and ImageTk:
@@ -1333,30 +1612,37 @@ class App(tk.Tk):
             pause.configure(text="⏸", state="disabled", fg="#9ca3af", disabledforeground="#9ca3af", font=glyph_font)
 
     def _sync_status(self):
-        total = len(self.items)
-        done = sum(1 for i in self.items if i.stage == "done")
-        active = sum(1 for i in self.items
-                     if i.stage in ("queued", "downloading", "processing", "resolving", "retrying"))
-        errors = sum(1 for i in self.items if i.stage == "error")
-        if time.time() < self._flash_until:
-            left = self._flash_text
-        elif total == 0:
-            left = "No items"
-        else:
-            parts = [f"{total} item{'s' if total != 1 else ''}"]
-            if done:
-                parts.append(f"{done} done")
-            if active:
-                parts.append(f"{active} active")
-            if errors:
-                parts.append(f"{errors} failed")
-            left = "  ·  ".join(parts)
-        right = f"Output: {self.settings['output_dir']}"
-        sig = (left, right)
-        if sig != self._status_sig:
-            self._status_sig = sig
-            self.status_left.configure(text=left)
-            self.status_right.configure(text=right)
+        for key in ("youtube", "social"):
+            items = getattr(self, f"{key}_items")
+            left_lbl = getattr(self, f"{key}_status_left")
+            right_lbl = getattr(self, f"{key}_status_right")
+            total = len(items)
+            done = sum(1 for i in items if i.stage == "done")
+            active = sum(1 for i in items
+                         if i.stage in ("queued", "downloading", "processing", "resolving", "retrying"))
+            errors = sum(1 for i in items if i.stage == "error")
+            if key == self.current_tab() and time.time() < self._flash_until:
+                left = self._flash_text
+            elif total == 0:
+                left = "No items"
+            else:
+                parts = [f"{total} item{'s' if total != 1 else ''}"]
+                if done:
+                    parts.append(f"{done} done")
+                if active:
+                    parts.append(f"{active} active")
+                if errors:
+                    parts.append(f"{errors} failed")
+                left = "  ·  ".join(parts)
+            out = self.settings.get("social_dir") if key == "social" else self.settings["output_dir"]
+            right = f"Output: {out}"
+            sig = (left, right)
+            cache = getattr(self, "_status_sigs", {})
+            if cache.get(key) != sig:
+                cache[key] = sig
+                self._status_sigs = cache
+                left_lbl.configure(text=left)
+                right_lbl.configure(text=right)
 
     def _tick(self):
         try:
@@ -1369,8 +1655,9 @@ class App(tk.Tk):
                     fn()
                 except Exception:
                     pass
-            for item in list(self.items):
-                self._sync_item(item)
+            for key in ("youtube", "social"):
+                for item in list(getattr(self, f"{key}_items")):
+                    self._sync_item(item)
             self._sync_status()
         finally:
             self.after(120, self._tick)

@@ -8,14 +8,23 @@ Grab the standalone build from the Releases page: [YouTube-MP3-Downloader.exe (v
 
 ## Features
 
-- Paste YouTube video, playlist, or channel links (button or Ctrl+V); new links are added to the top of the list
+- Two tabs in one window: **YouTube MP3** and **TikTok / Instagram / Facebook**
+- YouTube tab: paste YouTube video, playlist, or channel links (button or Ctrl+V) and save them as MP3 (64-320 kbps)
+- Social tab: paste TikTok, Instagram or Facebook links and save them as MP4 video or MP3 audio
+- New links are added to the top of the list of the active tab
 - Per-item thumbnail, title, duration, size, progress, speed and ETA
 - Pause / resume / cancel, remove, and "Open" finished files
 - Duplicate-link and "video is part of a playlist" prompts
 - Auto-download after resolving, automatic retry on failure (up to 3 attempts)
 - Skip already-downloaded files, embed cover art and metadata, configurable file name (prefix, suffix, numbering, date, separator)
-- Options dialog: General / Output / File name / Network / Advanced (proxy, cookies from browser, connections, playlist limit)
+- Options dialog: General / Output / File name / Network / Advanced (proxy, cookies from browser, connections, playlist limit, default social format and output folder)
 - Standalone `YouTube MP3 Downloader.exe` build via PyInstaller (bundles Python, yt-dlp and ffmpeg)
+
+## Social links (TikTok / Instagram / Facebook)
+
+Open the **TikTok / Instagram / Facebook** tab, pick MP4 (video + audio) or an MP3 bitrate, then paste a link or click **Paste**. Files go to the *Social tab output folder* set in Options > Output (default: `<output folder>\Social`).
+
+Private or age-restricted posts need a logged-in session: choose your browser in Options > Advanced so yt-dlp can read its cookies.
 
 ## Usage
 
