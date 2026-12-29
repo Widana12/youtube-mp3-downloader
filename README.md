@@ -4,7 +4,7 @@ A personal YouTube → MP3 downloader for Windows: a Tkinter desktop app (modele
 
 ## Download (Windows exe)
 
-Grab the standalone build from the Releases page: [YouTube-MP3-Downloader.exe (v1.0)](https://github.com/Widana12/youtube-mp3-downloader/releases/download/v1.0/YouTube-MP3-Downloader.exe) — no install needed, just download and double-click. (The exe is not committed to the repo because it is over GitHub's 100 MB file limit.)
+Grab the standalone build from the Releases page: [YouTube-MP3-Downloader.exe (v1.1)](https://github.com/Widana12/youtube-mp3-downloader/releases/download/v1.1/YouTube.MP3.Downloader.exe) — no install needed, just download and double-click. (The exe is not committed to the repo because it is over GitHub's 100 MB file limit.)
 
 ## Features
 
